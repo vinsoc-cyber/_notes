@@ -1,0 +1,86 @@
+import os
+import email
+from email import policy
+from email.utils import getaddresses, parsedate_to_datetime
+import networkx as nx
+
+EML_DIR = "eml_data"
+OUTPUT_FILE = "email_graph.gexf"
+
+def parse_eml(file_path):
+    with open(file_path, 'rb') as f:
+        msg = email.message_from_binary_file(f, policy=policy.default)
+
+    def extract(field):
+        return [addr.lower() for name, addr in getaddresses(msg.get_all(field, [])) if addr]
+
+    try:
+        date = parsedate_to_datetime(msg.get("Date")) if msg.get("Date") else None
+    except Exception:
+        date = None
+
+    return {
+        "from": extract("From"),
+        "to": extract("To"),
+        "cc": extract("Cc"),
+        "bcc": extract("Bcc"),
+        "date": date.isoformat() if date else None,
+        "subject": msg.get("Subject"),
+        "message_id": msg.get("Message-ID"),
+        "in_reply_to": msg.get("In-Reply-To"),
+    }
+
+def main():
+    emails = []
+
+    # Step 1: Parse all .eml files
+    for file in os.listdir(EML_DIR):
+        if file.endswith(".eml"):
+            path = os.path.join(EML_DIR, file)
+            try:
+                emails.append(parse_eml(path))
+            except Exception as e:
+                print(f"[!] Failed to parse {file}: {e}")
+
+    # Step 2: Build graph
+    G = nx.DiGraph()
+
+    # Map message_id → sender (for threading)
+    id_to_sender = {}
+    for m in emails:
+        if m["message_id"] and m["from"]:
+            id_to_sender[m["message_id"]] = m["from"][0]
+
+    # Step 3: Add edges
+    for m in emails:
+        if not m["from"]:
+            continue
+
+        sender = m["from"][0]
+        recipients = m["to"] + m["cc"] + m["bcc"]
+
+        for r in recipients:
+            G.add_edge(
+                sender,
+                r,
+                subject=m["subject"],
+                time=m["date"],
+                type="email"
+            )
+
+        # Add reply relationship
+        if m["in_reply_to"] and m["in_reply_to"] in id_to_sender:
+            G.add_edge(
+                id_to_sender[m["in_reply_to"]],
+                sender,
+                type="reply"
+            )
+
+    # Step 4: Export graph
+    nx.write_gexf(G, OUTPUT_FILE)
+
+    print(f"[+] Graph created: {OUTPUT_FILE}")
+    print(f"[+] Nodes: {G.number_of_nodes()}, Edges: {G.number_of_edges()}")
+
+if __name__ == "__main__":
+    main()
